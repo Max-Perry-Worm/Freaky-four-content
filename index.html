@@ -1,0 +1,259 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GitHub File Uploader</title>
+<style>
+* { box-sizing: border-box; }
+
+body {
+    margin: 0;
+    min-height: 100vh;
+    background: #10121b;
+    color: #eee;
+    font-family: Arial, sans-serif;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+}
+
+.container {
+    width: 100%;
+    max-width: 480px;
+    background: #1b1e2b;
+    padding: 28px;
+    border-radius: 16px;
+    border: 1px solid #343849;
+}
+
+h1 { margin-top: 0; }
+.subtitle { color: #999fb2; margin-bottom: 25px; }
+
+label {
+    display: block;
+    margin: 15px 0 7px;
+    font-size: 13px;
+    color: #b9bfd0;
+}
+
+input {
+    width: 100%;
+    padding: 12px;
+    background: #111421;
+    border: 1px solid #383e52;
+    border-radius: 8px;
+    color: white;
+    outline: none;
+}
+
+input:focus { border-color: #8b70ff; }
+
+.filebox {
+    padding: 20px;
+    border: 2px dashed #555b75;
+    border-radius: 10px;
+    text-align: center;
+    margin-top: 8px;
+}
+
+button {
+    width: 100%;
+    padding: 14px;
+    margin-top: 22px;
+    border: 0;
+    border-radius: 8px;
+    background: #7958ee;
+    color: white;
+    font-size: 16px;
+    font-weight: bold;
+    cursor: pointer;
+}
+
+button:hover { background: #9279ff; }
+button:disabled { opacity: .5; cursor: wait; }
+
+#status {
+    margin-top: 18px;
+    padding: 12px;
+    border-radius: 8px;
+    display: none;
+    overflow-wrap: anywhere;
+}
+
+.success { background: #163d2c; color: #80e6ad; }
+.error { background: #481e29; color: #ff9ba9; }
+.info { background: #252c49; color: #b5c4ff; }
+
+.small {
+    font-size: 11px;
+    color: #777f94;
+    line-height: 1.6;
+    margin-top: 16px;
+}
+</style>
+</head>
+<body>
+
+<div class="container">
+    <h1>GitHub Uploader</h1>
+    <p class="subtitle">Upload files directly to your repository.</p>
+
+    <label>GitHub Personal Access Token</label>
+    <input id="token" type="password"
+        placeholder="github_pat_..." autocomplete="off">
+
+    <label>GitHub Username / Owner</label>
+    <input id="owner" placeholder="username">
+
+    <label>Repository Name</label>
+    <input id="repo" placeholder="repository">
+
+    <label>Branch</label>
+    <input id="branch" value="main">
+
+    <label>File Path (optional)</label>
+    <input id="path" placeholder="uploads/">
+
+    <label>Select File</label>
+    <div class="filebox">
+        <input type="file" id="file">
+    </div>
+
+    <label>Commit Message</label>
+    <input id="message" value="Upload file">
+
+    <button id="upload" onclick="uploadFile()">
+        Upload to GitHub
+    </button>
+
+    <div id="status"></div>
+
+    <p class="small">
+        Your token is used only for the current upload and is not
+        saved by this page. Never publish this page with a token
+        embedded in its source code.
+    </p>
+</div>
+
+<script>
+const statusBox = document.getElementById("status");
+
+function status(message, type) {
+    statusBox.style.display = "block";
+    statusBox.className = type;
+    statusBox.textContent = message;
+}
+
+async function uploadFile() {
+    const token = document.getElementById("token").value.trim();
+    const owner = document.getElementById("owner").value.trim();
+    const repo = document.getElementById("repo").value.trim();
+    const branch = document.getElementById("branch").value.trim();
+    const path = document.getElementById("path").value.trim();
+    const message = document.getElementById("message").value.trim();
+    const file = document.getElementById("file").files[0];
+    const button = document.getElementById("upload");
+
+    if (!token || !owner || !repo || !branch || !file) {
+        status("Please fill in all required fields and select a file.", "error");
+        return;
+    }
+
+    button.disabled = true;
+    button.textContent = "Uploading...";
+    status("Preparing file...", "info");
+
+    try {
+        const arrayBuffer = await file.arrayBuffer();
+        const bytes = new Uint8Array(arrayBuffer);
+
+        let binary = "";
+        const chunkSize = 32768;
+
+        for (let i = 0; i < bytes.length; i += chunkSize) {
+            binary += String.fromCharCode(
+                ...bytes.subarray(i, i + chunkSize)
+            );
+        }
+
+        const content = btoa(binary);
+
+        const filename = path
+            ? path.replace(/^\/+|\/+$/g, "") + "/" + file.name
+            : file.name;
+
+        const encodedPath = filename
+            .split("/")
+            .map(encodeURIComponent)
+            .join("/");
+
+        const api = `https://api.github.com/repos/${
+            encodeURIComponent(owner)
+        }/${encodeURIComponent(repo)}/contents/${encodedPath}`;
+
+        const headers = {
+            "Authorization": `Bearer ${token}`,
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28"
+        };
+
+        status("Checking whether the file already exists...", "info");
+
+        let sha = undefined;
+
+        const existing = await fetch(
+            api + "?ref=" + encodeURIComponent(branch),
+            { headers }
+        );
+
+        if (existing.ok) {
+            const data = await existing.json();
+            sha = data.sha;
+        } else if (existing.status !== 404) {
+            const error = await existing.json();
+            throw new Error(error.message || "Could not check existing file.");
+        }
+
+        status("Sending file to GitHub...", "info");
+
+        const response = await fetch(api, {
+            method: "PUT",
+            headers: {
+                ...headers,
+                "Content-Type": "application/json"
+            },
+            body: JSON.stringify({
+                message: message || "Upload file",
+                content: content,
+                branch: branch,
+                ...(sha ? { sha: sha } : {})
+            })
+        });
+
+        const result = await response.json();
+
+        if (!response.ok) {
+            throw new Error(result.message || "Upload failed.");
+        }
+
+        status(
+            "Successfully uploaded " + file.name +
+            " to " + owner + "/" + repo +
+            " (" + branch + ")!",
+            "success"
+        );
+
+    } catch (error) {
+        status("Error: " + error.message, "error");
+    } finally {
+        button.disabled = false;
+        button.textContent = "Upload to GitHub";
+    }
+}
+</script>
+
+</body>
+</html>
